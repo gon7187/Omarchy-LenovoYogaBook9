@@ -1,44 +1,82 @@
 #!/bin/bash
-# Put a touch keyboard on the active panel of the Omarchy lock screen.
-#
-#   yoga-lock-keyboard install   copy TouchKeys.qml, patch LockView.qml, add a pacman hook
-#   yoga-lock-keyboard apply     (re)patch only; the pacman hook runs this after omarchy upgrades
-#   yoga-lock-keyboard remove    undo the patch and drop the hook
-#   yoga-lock-keyboard check     show whether the patch is active
-#
-# The lock holds ext-session-lock, so Hyprland hides yoga-panel there; the keys
-# must live inside the lock surface. This edits a file owned by the omarchy
-# package, which is why a pacman hook re-applies it after every upgrade.
-# SDDM authentication/autologin policy is left to the administrator.
+# Install a user-owned lock clone; refresh it from packaged Omarchy after updates.
+# PAM and SDDM policy are never changed. Run as the desktop user, without sudo.
 set -euo pipefail
-LOCK=/usr/share/omarchy/shell/plugins/lock
-SRC=/usr/local/share/yoga-lock-keyboard/TouchKeys.qml
-HOOK=/etc/pacman.d/hooks/yoga-lock-keyboard.hook
-REPO_QML=$(dirname "$(readlink -f "$0")")/../config/omarchy/lock/TouchKeys.qml
+BUILTIN=/usr/share/omarchy/shell/plugins/lock
+ID="$(id -un).lock"
+CLONE="$HOME/.config/omarchy/plugins/$ID"
+SRC="$HOME/.local/share/yoga-lock-keyboard/TouchKeys.qml"
+REPO=$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)
 
-priv() { if [[ $EUID -eq 0 ]]; then "$@"; elif [[ -t 0 ]]; then sudo "$@"; else pkexec "$@"; fi; }
+fail() { echo "yoga-lock-keyboard: $*" >&2; exit 1; }
+
+unlocked() {
+  omarchy-shell lock status | jq -e '.locked == false and .requested == false and .secure != true and .pending != true' >/dev/null ||
+    fail 'cannot refresh the lock while locked or while lock IPC is unavailable'
+}
+
+check() {
+  if [[ -f $CLONE/LockView.qml && -f $CLONE/TouchKeys.qml ]] &&
+    grep -q 'TouchKeys { view: root }' "$CLONE/LockView.qml" &&
+    jq -e --arg id "$ID" 'any(.plugins[]?; .id == $id) and any(.disabledPlugins[]?; . == "omarchy.lock")' "$HOME/.config/omarchy/shell.json" >/dev/null; then
+    echo 'lock screen: touch keyboard installed'
+  else
+    echo 'lock screen: no active touch keyboard' >&2
+    return 1
+  fi
+}
 
 apply() {
-  # Five seconds is too short to reach the touch keyboard before DPMS disables it.
-  sed -i '/id: idleBlankTimer/,/repeat: false/s/interval: 5000$/interval: 60000/' "$LOCK/Service.qml"
-  sed -n '/id: idleBlankTimer/,/repeat: false/p' "$LOCK/Service.qml" | grep -q 'interval: 60000$' || { echo "yoga-lock-keyboard: lock blank timer changed, patch not applied" >&2; exit 1; }
-  install -Dm644 "$SRC" "$LOCK/TouchKeys.qml"
-  grep -q TouchKeys "$LOCK/LockView.qml" || sed -i '0,/^    BorderSurface {/s//    TouchKeys { view: root }\n\n&/' "$LOCK/LockView.qml"
-  # Upstream reshaping LockView.qml would silently leave no keys; say so in the pacman output.
-  grep -q TouchKeys "$LOCK/LockView.qml" || { echo "yoga-lock-keyboard: LockView.qml changed, patch not applied" >&2; exit 1; }
+  unlocked
+  [[ -f $SRC ]] || fail 'run yoga-lock-keyboard install from the repository first'
+  stage=$(mktemp -d)
+  trap 'rm -rf "$stage"' EXIT
+  cp -aL "$BUILTIN/." "$stage/"
+  install -m644 "$SRC" "$stage/TouchKeys.qml"
+  grep -q 'TouchKeys { view: root }' "$stage/LockView.qml" ||
+    sed -i '0,/^    BorderSurface {/s//    TouchKeys { view: root }\n\n&/' "$stage/LockView.qml"
+  grep -q 'TouchKeys { view: root }' "$stage/LockView.qml" || fail 'LockView.qml changed; previous clone preserved'
+  # Keep the display awake long enough to reach the keyboard; support both timer shapes.
+  sed -i '/id: idleBlankTimer/,/repeat: false/{s/interval: 5000$/interval: 60000/;s/readonly property int idleMs: 5000$/readonly property int idleMs: 60000/;}' "$stage/Service.qml"
+  sed -n '/id: idleBlankTimer/,/repeat: false/p' "$stage/Service.qml" | grep -q ': 60000$' ||
+    fail 'lock blank timer changed; previous clone preserved'
+  jq --arg id "$ID" '.id = $id | .name = "Yoga Book Lock" | .omarchy.clonedFrom = "omarchy.lock"' "$stage/manifest.json" > "$stage/manifest.new"
+  mv "$stage/manifest.new" "$stage/manifest.json"
+  if [[ -d $CLONE ]] && diff -qr "$stage" "$CLONE" >/dev/null && check >/dev/null 2>&1; then return; fi
+  unlocked
+  mkdir -p "$CLONE"
+  cp -a "$stage/." "$CLONE/"
+  omarchy-shell shell rescanPlugins >/dev/null
+  discovered=0
+  for (( attempt = 0; attempt < 40; attempt++ )); do
+    if omarchy plugin list --json | jq -e --arg id "$ID" 'any(.[]; .id == $id)' >/dev/null; then
+      discovered=1
+      break
+    fi
+    sleep 0.05
+  done
+  (( discovered )) || fail 'lock clone was not discovered; stock lock remains enabled'
+  omarchy plugin enable "$ID"
+  # Authentication plugins stay loaded across hot reloads, including their old QML.
+  omarchy restart shell
+  check
 }
 
 case "${1:-check}" in
   install)
-    priv install -Dm644 "$REPO_QML" "$SRC"
-    priv install -Dm755 "$(readlink -f "$0")" /usr/local/bin/yoga-lock-keyboard
-    priv sh -c "mkdir -p /etc/pacman.d/hooks; printf '%s\n' '[Trigger]' 'Operation = Install' 'Operation = Upgrade' 'Type = Package' 'Target = omarchy' '' '[Action]' 'Description = Re-adding the Yoga Book touch keyboard to the lock screen...' 'When = PostTransaction' 'Exec = /usr/local/bin/yoga-lock-keyboard apply' > '$HOOK'"
-    priv /usr/local/bin/yoga-lock-keyboard apply
+    install -Dm644 "$REPO/config/omarchy/lock/TouchKeys.qml" "$SRC"
+    install -Dm755 "$(readlink -f "$0")" "$HOME/.local/bin/yoga-lock-keyboard"
+    omarchy hook install post-update "$REPO/config/omarchy/hooks/90-yoga-check"
+    apply
     ;;
   apply) apply ;;
+  check) check ;;
   remove)
-    priv sed -i '/id: idleBlankTimer/,/repeat: false/s/interval: 60000$/interval: 5000/' "$LOCK/Service.qml"
-    priv sh -c "sed -i '/^    TouchKeys { view: root }$/{N;d}' '$LOCK/LockView.qml'; rm -f '$LOCK/TouchKeys.qml' '$HOOK' '$SRC' /usr/local/bin/yoga-lock-keyboard"
+    unlocked
+    omarchy plugin disable "$ID"
+    omarchy restart shell
+    rm -f "$SRC"
+    echo 'lock screen: stock password lock restored'
     ;;
+  *) fail 'usage: yoga-lock-keyboard install|apply|check|remove' ;;
 esac
-grep -q TouchKeys "$LOCK/LockView.qml" && echo "lock screen: touch keyboard installed" || echo "lock screen: no touch keyboard"

@@ -1,14 +1,14 @@
 #!/usr/bin/env python3
 """Local snapshots and explicit recovery of Yoga desktop customization."""
 import argparse
-from datetime import datetime
 import hashlib
 import json
 import os
-from pathlib import Path
 import shutil
 import subprocess
 import sys
+from datetime import datetime
+from pathlib import Path
 
 HOME=Path.home()
 BACKUPS=HOME/'.local/state/yoga-book/backups'
@@ -28,6 +28,7 @@ PATTERNS=(
     '.config/quickshell/yoga-widgets/*',
     '.local/share/applications/*yoga*.desktop',
     '.local/share/yoga-panel/**/*',
+    '.local/share/yoga-lock-keyboard/*',
 )
 
 def digest(path): return hashlib.sha256(path.read_bytes()).hexdigest()
@@ -142,9 +143,21 @@ def check():
     if result.returncode or not any(p.get('name')=='yoga-panel-gesture' for p in json.loads(result.stdout or '[]')):
         failures.append('Yoga touch plugin is not loaded')
     # The lock screen asks for the real password; without the touch keys this laptop cannot answer it.
-    if 'TouchKeys' not in Path('/usr/share/omarchy/shell/plugins/lock/LockView.qml').read_text(errors='replace'):failures.append('Lock screen lost its touch keyboard: run yoga-lock-keyboard install')
-    result=subprocess.run(['hyprctl','configerrors'],capture_output=True,text=True)
-    if result.returncode or result.stdout.strip():failures.append('Hyprland configuration: '+(result.stdout+result.stderr).strip())
+    keyboard = HOME / ".local/bin/yoga-lock-keyboard"
+    if (
+        not os.access(keyboard, os.X_OK)
+        or subprocess.run(
+            [str(keyboard), "check"], capture_output=True, check=False
+        ).returncode
+    ):
+        failures.append(
+            "Lock screen lost its touch keyboard: run yoga-lock-keyboard install"
+        )
+    result = subprocess.run(["hyprctl", "configerrors"], capture_output=True, text=True)
+    if result.returncode or result.stdout.strip():
+        failures.append(
+            "Hyprland configuration: " + (result.stdout + result.stderr).strip()
+        )
     if failures:
         print('\n'.join(failures),file=sys.stderr)
         print('After a system update, log out and back in so the panel can rebuild against the new Hyprland. Backups: '+str(BACKUPS),file=sys.stderr)
