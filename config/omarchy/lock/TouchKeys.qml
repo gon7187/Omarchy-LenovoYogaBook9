@@ -1,6 +1,7 @@
 import QtQuick
 import Quickshell
 import qs.Commons
+import qs.Commons as Commons
 
 // On-screen keyboard for the Omarchy lock screen, drawn inside the session-lock
 // surface itself: while ext-session-lock is held Hyprland shows no other client,
@@ -65,14 +66,14 @@ Item {
             width: row.unit * (wide ? 5 : 1)
             height: keys.keyH
             radius: Style.cornerRadius
-            color: tap.pressed ? Color.lock.borderActive : (modelData === "⇧" && keys.shift ? Color.lock.selection : Color.lock.background)
+            color: tap.pressed ? Commons.Color.lock.borderActive : (modelData === "⇧" && keys.shift ? Commons.Color.lock.selection : Commons.Color.lock.background)
             border.width: 1
-            border.color: Color.lock.placeholder
+            border.color: Commons.Color.lock.placeholder
 
             Text {
               anchors.centerIn: parent
               text: parent.modelData === "space" ? "" : (keys.shift && parent.modelData.length === 1 ? parent.modelData.toUpperCase() : parent.modelData)
-              color: Color.lock.text
+              color: Commons.Color.lock.text
               font.family: Style.font.family
               font.pixelSize: Math.round(keys.keyH * 0.4)
             }
