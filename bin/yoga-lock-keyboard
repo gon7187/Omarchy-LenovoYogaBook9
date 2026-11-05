@@ -42,11 +42,11 @@ apply() {
     fail 'lock blank timer changed; previous clone preserved'
   jq --arg id "$ID" '.id = $id | .name = "Yoga Book Lock" | .omarchy.clonedFrom = "omarchy.lock"' "$stage/manifest.json" > "$stage/manifest.new"
   mv "$stage/manifest.new" "$stage/manifest.json"
-  if [[ -d $CLONE ]] && diff -qr "$stage" "$CLONE" >/dev/null && check >/dev/null 2>&1; then return; fi
   unlocked
   mkdir -p "$CLONE"
   cp -a "$stage/." "$CLONE/"
-  omarchy-shell shell rescanPlugins >/dev/null
+  # Reloading the configuration can close IPC before a successful call replies.
+  omarchy-shell shell rescanPlugins >/dev/null || true
   discovered=0
   for (( attempt = 0; attempt < 40; attempt++ )); do
     if omarchy plugin list --json | jq -e --arg id "$ID" 'any(.[]; .id == $id)' >/dev/null; then
@@ -56,7 +56,7 @@ apply() {
     sleep 0.05
   done
   (( discovered )) || fail 'lock clone was not discovered; stock lock remains enabled'
-  omarchy plugin enable "$ID"
+  omarchy plugin enable "$ID" || check >/dev/null
   # Authentication plugins stay loaded across hot reloads, including their old QML.
   omarchy restart shell
   check
@@ -73,7 +73,8 @@ case "${1:-check}" in
   check) check ;;
   remove)
     unlocked
-    omarchy plugin disable "$ID"
+    omarchy plugin disable "$ID" ||
+      jq -e --arg id "$ID" 'all(.plugins[]?; .id != $id) and all(.disabledPlugins[]?; . != "omarchy.lock")' "$HOME/.config/omarchy/shell.json" >/dev/null
     omarchy restart shell
     rm -f "$SRC"
     echo 'lock screen: stock password lock restored'
