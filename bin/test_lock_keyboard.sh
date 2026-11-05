@@ -16,7 +16,7 @@ cat > "$task/bin/omarchy-shell" <<'EOF'
 set -eu
 case "$*" in
   'lock status') cat "${LOCK_TEST}/status" ;;
-  'shell rescanPlugins') echo ok ;;
+  'shell rescanPlugins') exit 1 ;;
   *) exit 2 ;;
 esac
 EOF
@@ -32,6 +32,8 @@ case "$*" in
   'plugin enable '* )
     test "$(cat "$LOCK_TEST/discovery")" -ge 3
     jq -n --arg id "$3" '{plugins:[{id:$id}],disabledPlugins:["omarchy.lock"]}' > "$HOME/.config/omarchy/shell.json"
+    # Omarchy may lose the IPC reply after applying the clone selection.
+    exit 1
     ;;
   'plugin disable '* ) echo '{"plugins":[],"disabledPlugins":[]}' > "$HOME/.config/omarchy/shell.json" ;;
   'hook install post-update '* )
@@ -54,6 +56,9 @@ test "$before" = "$(sha256sum "$task/builtin/"*)"
 grep -q 'readonly property int idleMs: 60000' "$clone/Service.qml"
 cmp "$repo/config/omarchy/lock/TouchKeys.qml" "$clone/TouchKeys.qml"
 bash "$run" check
+count=$(wc -l < "$task/events")
+bash "$run" apply
+test "$(wc -l < "$task/events")" -gt "$count"
 echo '// updated upstream' >> "$task/builtin/Service.qml"
 bash "$run" apply
 grep -q '// updated upstream' "$clone/Service.qml"
