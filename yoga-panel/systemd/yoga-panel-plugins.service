@@ -1,0 +1,13 @@
+[Unit]
+Wants=yoga-window-grips.service
+Description=Load Yoga touch gestures and title bars
+After=yoga-panel.service
+PartOf=yoga-panel.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+TimeoutStartSec=2min
+ExecStart=/usr/bin/python3 %h/.local/share/yoga-panel/ensure-plugin.py yoga-panel-gesture
+# Keep the keyboard reachable on a clean login even if a future Hyprland ABI breaks.
+ExecStopPost=/bin/sh -c 'if [ "$$SERVICE_RESULT" != success ]; then for attempt in 1 2 3 4 5; do /usr/bin/quickshell ipc -p "%h/.local/share/yoga-panel" call panel openPanel && exit 0; sleep 1; done; exit 1; fi'

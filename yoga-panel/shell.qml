@@ -3,12 +3,15 @@ import QtQuick.Window
 import QtQuick.Layouts
 import Quickshell
 import Quickshell.Io
+import Quickshell.Bluetooth
 import Quickshell.Wayland
 import Quickshell.Hyprland
 import "KeyboardLayout.js" as Layouts
 
 ShellRoot {
     id: root
+    readonly property bool bluetoothKeyboard: Bluetooth.devices.values.some(device => device.connected && device.icon === "input-keyboard")
+    onBluetoothKeyboardChanged: if (bluetoothKeyboard && opened) closePanel()
     property bool opened: false
     property bool russian: true
     property bool languagePending: false
@@ -311,9 +314,9 @@ ShellRoot {
     }
     IpcHandler {
         target: "panel"
-        function toggle(): void { if (root.opened) root.closePanel(); else { root.automaticKeyboard=false; root.opened=true; } }
-        function openPanel(): void { root.automaticKeyboard=false; root.opened=true; }
-        function openKeyboard(monitor: string): void { if (monitor!=="eDP-1" && monitor!=="eDP-2") return; root.bookMonitor=monitor; root.automaticKeyboard=true; root.opened=true; }
+        function toggle(): void { if (root.opened) root.closePanel(); else if (!root.bluetoothKeyboard) { root.automaticKeyboard=false; root.opened=true; } }
+        function openPanel(): void { if (root.bluetoothKeyboard) return; root.automaticKeyboard=false; root.opened=true; }
+        function openKeyboard(monitor: string): void { if (root.bluetoothKeyboard) return; if (monitor!=="eDP-1" && monitor!=="eDP-2") return; root.bookMonitor=monitor; root.automaticKeyboard=true; root.opened=true; }
         function hide(): void { root.closePanel(); }
         // Touchscreen gestures recognised by the Hyprland plugin; same actions as the pad's.
         function gesture(name: string): void {

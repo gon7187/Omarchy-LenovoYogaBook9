@@ -1,0 +1,10 @@
+[Unit]
+Description=Check Yoga Book displays, touch input and desktop services
+After=graphical-session.target
+PartOf=graphical-session.target
+
+[Service]
+Type=oneshot
+ExecStart=%h/.local/bin/yoga-session-check
+TimeoutStartSec=6min
+ExecStopPost=/bin/sh -c 'if [ "$$SERVICE_RESULT" != success ]; then notify-send -u critical "Yoga Book — сбой проверки" "Подробности: journalctl --user -u yoga-session-check.service -b"; fi'

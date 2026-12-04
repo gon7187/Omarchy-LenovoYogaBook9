@@ -1,0 +1,10 @@
+[Unit]
+Description=Check Yoga Book 20 seconds into the graphical session
+PartOf=graphical-session.target
+
+[Timer]
+OnActiveSec=20s
+AccuracySec=1s
+
+[Install]
+WantedBy=graphical-session.target

@@ -1,0 +1,12 @@
+[Unit]
+Description=Load or rebuild Yoga window drag grips
+PartOf=yoga-panel.service
+After=yoga-panel.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/bin/python3 %h/.local/share/yoga-panel/ensure-plugin.py hyprbars
+TimeoutStartSec=2min
+Restart=on-failure
+RestartSec=5min
