@@ -34,6 +34,16 @@ class InstallerTests(unittest.TestCase):
                 patch("sys.argv", ["install.py", "--no-start"]),
             ):
                 installer.main()
+            units = home / ".config/systemd/user"
+            for filename in (
+                "yoga-panel-plugins.service",
+                "yoga-window-grips.service",
+                "yoga-panel.service.d/gesture-recovery.conf",
+                "yoga-session-check.service",
+                "yoga-session-check.timer",
+            ):
+                self.assertTrue((units / filename).is_file(), filename)
+            self.assertTrue((home / ".local/bin/yoga-session-check").is_file())
             backups = list((home / ".local/state/yoga-panel/backups").iterdir())
             self.assertEqual(len(backups), 1)
             saved = backups[0] / ".config/hypr/hyprland.lua"

@@ -22,7 +22,9 @@ def main():
     args=parser.parse_args()
     destinations={
         SOURCE/'bin/yoga-panel':HOME/'.local/bin/yoga-panel',
-        SOURCE/'systemd/yoga-panel.service':HOME/'.config/systemd/user/yoga-panel.service',
+        **{path:HOME/'.config/systemd/user'/path.relative_to(SOURCE/'systemd')
+           for path in (SOURCE/'systemd').rglob('*') if path.is_file()},
+        SOURCE.parent/'bin/yoga-session-check':HOME/'.local/bin/yoga-session-check',
         SOURCE.parent/'bin/yoga-recovery':HOME/'.local/bin/yoga-recovery',
         SOURCE.parent/'bin/yoga-brightness-sync':HOME/'.local/bin/yoga-brightness-sync',
         SOURCE.parent/'config/systemd/user/yoga-brightness-sync.service':HOME/'.config/systemd/user/yoga-brightness-sync.service',
@@ -118,8 +120,9 @@ def main():
             with hyprland.open('a') as config:
                 config.write('\n-- '+comment+'\nrequire("'+module+'")\n')
     run('systemctl','--user','daemon-reload')
-    run('systemctl','--user','enable','yoga-panel.service','yoga-brightness-sync.service','yoga-speedtest-reaper.service','yoga-amp-arm.service','smb-a24.timer')
+    run('systemctl','--user','enable','yoga-session-check.timer','yoga-panel.service','yoga-brightness-sync.service','yoga-speedtest-reaper.service','yoga-amp-arm.service','smb-a24.timer')
     if not args.no_start:
+        run('systemctl','--user','start','yoga-session-check.timer')
         run('systemctl','--user','restart','yoga-brightness-sync.service','yoga-speedtest-reaper.service','yoga-panel.service')
         # Not via run(): the oneshot may wait 30 s for its control and fail, which must not abort the install.
         subprocess.run(['systemctl','--user','restart','--no-block','yoga-amp-arm.service'],check=False)

@@ -1,0 +1,312 @@
+--- a/hyprbars/barDeco.cpp
++++ b/hyprbars/barDeco.cpp
+@@ -28,6 +28,7 @@
+ 
+ #include "globals.hpp"
+ #include "BarPassElement.hpp"
++#include "touch_transfer.hpp"
+ 
+ #include <climits>
+ 
+@@ -62,16 +63,10 @@
+ }
+ 
+ SDecorationPositioningInfo CHyprBar::getPositioningInfo() {
+-    const auto                 HEIGHT     = g_pGlobalState->config.barHeight->value();
+-    const auto                 ENABLED    = g_pGlobalState->config.enabled->value();
+-    const auto                 PRECEDENCE = g_pGlobalState->config.barPrecedenceOverBorder->value();
+-
++    // The touch strip overlays content and must not reserve layout space.
+     SDecorationPositioningInfo info;
+-    info.policy         = m_hidden ? DECORATION_POSITION_ABSOLUTE : DECORATION_POSITION_STICKY;
+-    info.edges          = DECORATION_EDGE_TOP;
+-    info.priority       = PRECEDENCE ? 10005 : 5000;
+-    info.reserved       = true;
+-    info.desiredExtents = {{0, sc<int>(m_hidden || !ENABLED ? 0 : HEIGHT)}, {0, 0}};
++    info.policy = DECORATION_POSITION_ABSOLUTE;
++    info.edges  = DECORATION_EDGE_TOP;
+     return info;
+ }
+ 
+@@ -86,15 +81,15 @@
+     return "Hyprbar";
+ }
+ 
+-bool CHyprBar::inputIsValid() {
+-    if (!g_pGlobalState->config.enabled->value() || m_hidden)
++bool CHyprBar::inputIsValid(Vector2D coords) {
++    if (m_hidden || !g_pGlobalState->config.enabled->value())
+         return false;
+ 
+     if (g_pSeatManager->m_seatGrab && !g_pSeatManager->m_seatGrab->accepts(m_pWindow->wlSurface()->resource()))
+         return false;
+ 
+-    const auto MOUSE    = g_pInputManager->getMouseCoordsInternal();
+-    auto       PMONITOR = Desktop::focusState()->monitor();
++    const auto MOUSE = coords;
++    auto PMONITOR = State::monitorState()->query().vec(coords).run();
+ 
+     if (!PMONITOR)
+         return false;
+@@ -103,12 +98,7 @@
+ 
+     const auto              WINDOWATCURSOR = hitTester.windowAt(MOUSE, Desktop::View::RESERVED_EXTENTS | Desktop::View::INPUT_EXTENTS | Desktop::View::ALLOW_FLOATING);
+ 
+-    auto                    focusState = Desktop::focusState();
+-    auto                    window     = focusState->window();
+-
+-    // The focused window's bar can sit under another window, and a press there
+-    // belongs to that window.
+-    if (WINDOWATCURSOR != m_pWindow && (m_pWindow != window || WINDOWATCURSOR))
++    if (WINDOWATCURSOR != m_pWindow)
+         return false;
+ 
+     PHLLS    foundSurface = nullptr;
+@@ -128,11 +118,9 @@
+ }
+ 
+ void CHyprBar::onMouseButton(Event::SCallbackInfo& info, IPointer::SButtonEvent e) {
+-    if (!inputIsValid())
+-        return;
+-
+     if (e.state != WL_POINTER_BUTTON_STATE_PRESSED) {
+-        handleUpEvent(info);
++        // A captured drag must release even after leaving the grip or window.
++        if (m_bCancelledDown && !m_bTouchEv) handleUpEvent(info);
+         return;
+     }
+ 
+@@ -141,7 +129,7 @@
+ 
+ void CHyprBar::onTouchDown(Event::SCallbackInfo& info, ITouch::SDownEvent e) {
+     // Don't do anything if you're already grabbed a window with another finger
+-    if (!inputIsValid() || e.touchID != 0)
++    if (e.touchID != 0)
+         return;
+ 
+     handleDownEvent(info, e);
+@@ -185,6 +173,34 @@
+     if (!m_bDragPending || !m_bTouchEv || !validMapped(m_pWindow) || e.touchID != m_touchId)
+         return;
+ 
++    info.cancelled = true;
++    g_pInputManager->m_lastInputTouch = false;
++    if (m_bTouchHandoff) return;
++    // Normalized touch coordinates belong to the source sensor for the entire contact.
++    const auto PMONITOR = m_touchMonitor.lock();
++    const auto PWINDOW = m_pWindow.lock();
++    if (!PMONITOR || !PMONITOR->m_enabled || !PWINDOW) return;
++    const auto COORDS = PMONITOR->m_position + e.pos * PMONITOR->m_size;
++    if (PMONITOR->m_name == "eDP-1" || PMONITOR->m_name == "eDP-2") {
++        const auto source = PMONITOR->logicalBox();
++        for (const auto& target : State::monitorState()->monitors()) {
++            if (target == PMONITOR || !target->m_enabled || !target->m_activeWorkspace ||
++                (target->m_name != "eDP-1" && target->m_name != "eDP-2")) continue;
++            const auto box = target->logicalBox();
++            if (!YogaTouchTransfer::crossesSharedInnerEdge({source.x,source.y,source.w,source.h},
++                    {box.x,box.y,box.w,box.h},COORDS.x,COORDS.y)) continue;
++            if (PWINDOW->m_state & Desktop::View::WINDOW_STATE_PINNED)
++                (void)Config::Actions::pinWindow(Config::Actions::TOGGLE_ACTION_DISABLE,PWINDOW);
++            if (!Config::Actions::moveToWorkspace(target->m_activeWorkspace,true,PWINDOW)) return;
++            Desktop::focusState()->fullWindowFocus(PWINDOW,Desktop::FOCUS_REASON_CLICK);
++            (void)Config::Actions::floatWindow(Config::Actions::TOGGLE_ACTION_DISABLE,PWINDOW);
++            // Drop once at the edge; jitter and retreat on the old sensor cannot undo it.
++            m_bTouchHandoff = true;
++            m_bDraggingThis = false;
++            return;
++        }
++    }
++
+     if (!m_bDraggingThis) {
+         // Initial setup for dragging a window.
+         (void)Config::Actions::floatWindow(Config::Actions::eTogglableAction::TOGGLE_ACTION_ENABLE, m_pWindow.lock());
+@@ -198,6 +214,8 @@
+ 
+ void CHyprBar::handleDownEvent(Event::SCallbackInfo& info, std::optional<ITouch::SDownEvent> touchEvent) {
+     m_bTouchEv = touchEvent.has_value();
++    m_bTouchHandoff = false;
++    m_touchMonitor.reset();
+     if (m_bTouchEv)
+         m_touchId = touchEvent.value().touchID;
+ 
+@@ -214,24 +232,17 @@
+             }
+         }
+         PMONITOR = PMONITOR ? PMONITOR : Desktop::focusState()->monitor();
++        m_touchMonitor = PMONITOR;
++        if (!PMONITOR) return;
+         COORDS   = Vector2D(PMONITOR->m_position.x + e.pos.x * PMONITOR->m_size.x, PMONITOR->m_position.y + e.pos.y * PMONITOR->m_size.y) - assignedBoxGlobal().pos();
+     }
+ 
+-    const auto HEIGHT           = g_pGlobalState->config.barHeight->value();
+-    const auto BARBUTTONPADDING = g_pGlobalState->config.barButtonPadding->value();
+-    const auto BARPADDING       = g_pGlobalState->config.barPadding->value();
+-    const auto ALIGNBUTTONS     = g_pGlobalState->config.barButtonsAlignment->value();
+-    const auto ON_DOUBLE_CLICK  = g_pGlobalState->config.onDoubleClick->value();
++    const auto ON_DOUBLE_CLICK = g_pGlobalState->config.onDoubleClick->value();
++    const auto BUTTON = buttonAt(COORDS);
+ 
+-    const bool BUTTONSRIGHT = ALIGNBUTTONS != "left";
+-
+-    // Hyprland measures its border resize band from the window's content, so for
+-    // a titled window the band sits under the bar and the edge above the bar
+-    // never resizes. A press in the band above the bar starts that resize here.
+-    if (!m_bTouchEv && startTopEdgeResize(info, PWINDOW, COORDS))
+-        return;
+-
+-    if (!VECINRECT(COORDS, 0, 0, assignedBoxGlobal().w, HEIGHT - 1)) {
++    // Only visible controls own input; the rest of the overlay belongs to the client.
++    if (BUTTON < 0 || !inputIsValid(COORDS + assignedBoxGlobal().pos()) ||
++        PWINDOW->hasPopupAt(COORDS + assignedBoxGlobal().pos())) {
+ 
+         if (m_bDraggingThis) {
+             if (m_bTouchEv)
+@@ -243,13 +254,11 @@
+         m_bDraggingThis = false;
+         m_bDragPending  = false;
+         m_bTouchEv      = false;
++        m_touchId = 0;
++        m_touchMonitor.reset();
+         return;
+     }
+ 
+-    // don't swallow clicks meant for xdg popups (e.g. context menus) overlapping the bar
+-    if (PWINDOW->hasPopupAt(COORDS + assignedBoxGlobal().pos()))
+-        return;
+-
+     if (Desktop::focusState()->window() != PWINDOW)
+         Desktop::focusState()->fullWindowFocus(PWINDOW, Desktop::FOCUS_REASON_CLICK);
+ 
+@@ -259,8 +268,12 @@
+     info.cancelled   = true;
+     m_bCancelledDown = true;
+ 
+-    if (doButtonPress(BARPADDING, BARBUTTONPADDING, HEIGHT, COORDS, BUTTONSRIGHT))
++    const auto& command = g_pGlobalState->buttons[BUTTON].cmd;
++    if (!command.empty()) {
++        Config::Supplementary::executor()->spawn(command);
+         return;
++    }
++    // An actionless visible button is the drag grip, never an empty shell command.
+ 
+     if (!ON_DOUBLE_CLICK.empty() &&
+         std::chrono::duration_cast<std::chrono::milliseconds>(Time::steadyNow() - m_lastMouseDown).count() < 400 /* Arbitrary delay I found suitable */) {
+@@ -323,6 +336,8 @@
+     m_bDragPending = false;
+     m_bTouchEv     = false;
+     m_touchId      = 0;
++    m_bTouchHandoff = false;
++    m_touchMonitor.reset();
+ }
+ 
+ void CHyprBar::handleMovement() {
+@@ -332,23 +347,23 @@
+     return;
+ }
+ 
+-bool CHyprBar::doButtonPress(Config::INTEGER barPadding, Config::INTEGER barButtonPadding, Config::INTEGER barHeight, Vector2D COORDS, const bool BUTTONSRIGHT) {
+-    //check if on a button
+-    float offset = barPadding;
+-
+-    for (auto& b : g_pGlobalState->buttons) {
+-        const auto BARBUF     = Vector2D{assignedBoxGlobal().w, sc<double>(barHeight)};
+-        Vector2D   currentPos = Vector2D{(BUTTONSRIGHT ? BARBUF.x - barButtonPadding - b.size - offset : offset), (BARBUF.y - b.size) / 2.0}.floor();
+-
+-        if (VECINRECT(COORDS, currentPos.x, currentPos.y, currentPos.x + b.size + barButtonPadding, currentPos.y + b.size)) {
+-            // hit on close
+-            Config::Supplementary::executor()->spawn(b.cmd);
+-            return true;
+-        }
+-
+-        offset += barButtonPadding + b.size;
++int CHyprBar::buttonAt(Vector2D coords) {
++    const auto padding = g_pGlobalState->config.barPadding->value();
++    const auto gap = g_pGlobalState->config.barButtonPadding->value();
++    const auto size = assignedBoxGlobal().size();
++    const bool right = g_pGlobalState->config.barButtonsAlignment->value() != "left";
++    const auto count = getVisibleButtonCount(gap, padding, size, 1);
++    double offset = padding;
++    for (size_t i = 0; i < count; ++i) {
++        const auto& button = g_pGlobalState->buttons[i];
++        // Match rendered button bounds; gaps must not steal client clicks either.
++        const double x = right ? size.x - offset - button.size : offset;
++        const double y = (size.y - button.size) / 2.0;
++        if (coords.x >= x && coords.x < x + button.size && coords.y >= y && coords.y < y + button.size)
++            return static_cast<int>(i);
++        offset += gap + button.size;
+     }
+-    return false;
++    return -1;
+ }
+ 
+ void CHyprBar::renderBarTitle(const Vector2D& bufferSize, const float scale) {
+@@ -566,7 +581,7 @@
+     CBox       titleBarBox = {DECOBOX.x - pMonitor->m_position.x, DECOBOX.y - pMonitor->m_position.y, DECOBOX.w,
+                               DECOBOX.h + ROUNDING * 3 /* to fill the bottom cuz we can't disable rounding there */};
+ 
+-    titleBarBox.translate(PWINDOW->presentation().floatingOffset()).scale(pMonitor->m_scale).round();
++    titleBarBox.scale(pMonitor->m_scale).round();
+ 
+     if (titleBarBox.w < 1 || titleBarBox.h < 1)
+         return;
+@@ -696,24 +711,26 @@
+ }
+ 
+ eDecorationLayer CHyprBar::getDecorationLayer() {
+-    return DECORATION_LAYER_UNDER;
++    return DECORATION_LAYER_OVER;
+ }
+ 
+ uint64_t CHyprBar::getDecorationFlags() {
+-    return DECORATION_ALLOWS_MOUSE_INPUT | (g_pGlobalState->config.barPartOfWindow->value() ? DECORATION_PART_OF_MAIN_WINDOW : 0);
++    // Global callbacks handle the buttons; a full-width input decoration blocks the client.
++    return 0;
+ }
+ 
+ CBox CHyprBar::assignedBoxGlobal() {
+     if (!validMapped(m_pWindow))
+         return {};
+ 
+-    CBox box = m_bAssignedBox;
+-    box.translate(g_pDecorationPositioner->getEdgeDefinedPoint(DECORATION_EDGE_TOP, m_pWindow.lock()));
++    const auto pos = m_pWindow->position(Desktop::View::IGeometric::GEOMETRIC_CURRENT);
++    CBox box = {pos.x, pos.y, m_pWindow->size(Desktop::View::IGeometric::GEOMETRIC_CURRENT).x,
++                static_cast<double>(g_pGlobalState->config.barHeight->value())};
+ 
+     const auto PWORKSPACE      = m_pWindow->m_workspace;
+     const auto WORKSPACEOFFSET = PWORKSPACE && !(m_pWindow->m_state & Desktop::View::WINDOW_STATE_PINNED) ? PWORKSPACE->m_renderOffset->value() : Vector2D();
+ 
+-    return box.translate(WORKSPACEOFFSET);
++    return box.translate(m_pWindow->presentation().floatingOffset()).translate(WORKSPACEOFFSET);
+ }
+ 
+ PHLWINDOW CHyprBar::getOwner() {
+--- a/hyprbars/barDeco.hpp
++++ b/hyprbars/barDeco.hpp
+@@ -86,7 +86,7 @@
+     void renderBarButtonsText(Render::CRenderContext& ctx, CBox* barBox, const float scale, const float a);
+     void damageOnButtonHover();
+ 
+-    bool inputIsValid();
++    bool inputIsValid(Vector2D coords);
+     void onMouseButton(Event::SCallbackInfo& info, IPointer::SButtonEvent e);
+     void onTouchDown(Event::SCallbackInfo& info, ITouch::SDownEvent e);
+     void onTouchUp(Event::SCallbackInfo& info, ITouch::SUpEvent e);
+@@ -97,7 +97,7 @@
+     void handleUpEvent(Event::SCallbackInfo& info);
+     bool startTopEdgeResize(Event::SCallbackInfo& info, PHLWINDOW window, const Vector2D& coords);
+     void handleMovement();
+-    bool doButtonPress(Config::INTEGER barPadding, Config::INTEGER barButtonPadding, Config::INTEGER barHeight, Vector2D COORDS, bool BUTTONSRIGHT);
++    int buttonAt(Vector2D coords);
+ 
+     CBox assignedBoxGlobal();
+ 
+@@ -116,6 +116,8 @@
+     bool                m_bDragPending   = false;
+     bool                m_bCancelledDown = false;
+     int                 m_touchId        = 0;
++    PHLMONITORREF       m_touchMonitor;
++    bool               m_bTouchHandoff = false;
+ 
+     // store hover state for buttons as a bitfield
+     unsigned int m_iButtonHoverState = 0;

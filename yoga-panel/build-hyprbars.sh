@@ -8,16 +8,27 @@ mkdir -p build
 cache=${XDG_CACHE_HOME:-$HOME/.cache}/yoga-panel/hyprland-plugins
 [[ -d $cache/.git ]] || git clone -q --filter=blob:none https://github.com/hyprwm/hyprland-plugins "$cache"
 hyprland=$(hyprctl version -j | python3 -c "import json,sys;print(json.load(sys.stdin)['commit'])")
-pin() { grep -F "\"$hyprland\"" "$cache/hyprpm.toml" | head -1 | cut -d'"' -f4; }
-git -C "$cache" checkout -q origin/HEAD -- hyprpm.toml 2>/dev/null || true
+pin() { git -C "$cache" show origin/HEAD:hyprpm.toml | awk -F'"' -v sha="$hyprland" '$2 == sha { print $4 }'; }
 commit=$(pin)
-if [[ -z $commit ]]; then git -C "$cache" fetch -q origin && git -C "$cache" checkout -q origin/HEAD -- hyprpm.toml; commit=$(pin); fi
+if [[ -z $commit ]]; then
+    git -C "$cache" fetch -q origin
+    commit=$(pin)
+fi
 [[ -n $commit ]] || { echo "hyprbars: no plugins commit pinned for Hyprland $hyprland" >&2; exit 1; }
 git -C "$cache" cat-file -e "$commit^{commit}" 2>/dev/null || git -C "$cache" fetch -q origin "$commit"
 src=$(mktemp -d); temporary=; trap 'rm -rf -- "$src" ${temporary:+"$temporary"}' EXIT
 git -C "$cache" archive "$commit" hyprbars | tar -x -C "$src"
 # Keep touch controls inside the window without reserving a title-bar row.
-patch --batch --fuzz=0 -d "$src" -p1 < hyprbars-overlay.patch
+matched=false
+for overlay in hyprbars-overlay-057.patch hyprbars-overlay.patch hyprbars-native-grip.patch; do
+    [[ -s $overlay ]] || continue
+    if patch --batch --forward --fuzz=0 --dry-run -s -d "$src" -p1 < "$overlay"; then
+        patch --batch --forward --fuzz=0 -s -d "$src" -p1 < "$overlay"
+        matched=true
+        break
+    fi
+done
+"$matched" || { echo 'No matching Yoga grip patch' >&2; exit 1; }
 cp -- touch_transfer.hpp "$src/hyprbars/touch_transfer.hpp"
 g++ -std=c++2b -O2 -Wall -Wextra -Werror -I"$src/hyprbars" test_touch_transfer.cpp -o "$src/test-touch-transfer"
 "$src/test-touch-transfer"

@@ -1,0 +1,49 @@
+#!/bin/bash
+# Run in the graphical user session. Probe input without opening a panel or typing.
+set -uo pipefail
+base=$HOME/.local/share/yoga-panel
+failed=0
+problem() { echo "Yoga Book: $*" >&2; failed=1; }
+panel_ready() {
+  timeout 4 quickshell ipc -p "$base" call panel status | grep -Exq 'open|closed'
+}
+plugin_loaded() {
+  timeout 4 hyprctl plugin list -j | jq -e --arg name "$1" 'any(.[]; .name == $name)' >/dev/null
+}
+repair_unit() {
+  local unit=$1
+  echo "Checking service $unit"
+  if [[ $(systemctl --user show "$unit" -p ActiveState --value) == activating ]]; then
+    systemctl --user start "$unit"  # Wait for a rebuild already in progress.
+  else
+    systemctl --user restart "$unit"
+  fi
+}
+if ! panel_ready && systemctl --user is-enabled --quiet yoga-panel.service; then
+  repair_unit yoga-panel.service || true
+  for _ in {1..10}; do panel_ready && break; sleep .3; done
+fi
+panel_ready || problem 'Экранная панель не отвечает по IPC'
+
+if systemctl --user is-active --quiet yoga-panel.service; then
+  if ! plugin_loaded yoga-panel-gesture; then repair_unit yoga-panel-plugins.service || true; fi
+  if ! plugin_loaded hyprbars; then repair_unit yoga-window-grips.service || true; fi
+fi
+plugin_loaded hyprbars || problem 'Точки перетягивания окон не загрузились'
+timeout 4 hyprctl yoga-gesture-last | grep -q '^fingers=' || problem 'Плагин жестов не отвечает'
+
+mode=$("$HOME/.local/bin/yoga-mode" status) || problem 'Не удалось прочитать режим экранов'
+if ! timeout 4 hyprctl monitors all -j | jq -e --arg mode "$mode" '
+  any(.[]; .name == "eDP-1" and .disabled == false) and
+  any(.[]; .name == "eDP-2" and .disabled == ($mode | startswith("tablet")))
+' >/dev/null; then problem "Состояние экранов не соответствует режиму $mode"; fi
+if ! timeout 4 hyprctl devices -j | jq -e --arg mode "$mode" '
+  [.touch[].name] as $touch |
+  ($touch | index("ingenic-gadget-serial-and-keyboard-touchscreen-top") != null) and
+  (($mode | startswith("tablet")) or
+   ($touch | index("ingenic-gadget-serial-and-keyboard-touchscreen-bottom") != null))
+' >/dev/null; then problem 'Hyprland не видит нужный сенсор'; fi
+
+timeout 25 "$HOME/.local/bin/yoga-recovery" check || problem 'Проверка конфигурации Yoga завершилась ошибкой'
+((failed == 0)) || exit 1
+echo "Yoga Book OK ($mode): экраны, сенсоры, IPC панели, жесты и точки перетягивания"

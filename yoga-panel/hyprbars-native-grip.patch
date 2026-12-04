@@ -1,0 +1,6 @@
+--- a/hyprbars/barDeco.cpp
++++ b/hyprbars/barDeco.cpp
+@@ -343,2 +343,3 @@
+         if (VECINRECT(COORDS, currentPos.x, currentPos.y, currentPos.x + b.size + barButtonPadding, currentPos.y + b.size)) {
++            if (b.cmd.empty()) return false; // Let native title-bar dragging handle the dotted grip.
+             // hit on close

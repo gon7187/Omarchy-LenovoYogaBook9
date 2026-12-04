@@ -15,13 +15,15 @@
 #include <format>
 #include <hyprland/src/managers/eventLoop/EventLoopManager.hpp>
 #include <hyprland/src/managers/eventLoop/EventLoopTimer.hpp>
+#include <aquamarine/input/Input.hpp>
+#include <libinput.h>
+#include <linux/input.h>
 #include "gesture.hpp"
 #include "cursor_bounds.hpp"
 #include "tablet.hpp"
 #include <hyprland/src/desktop/state/FocusState.hpp>
-#include <hyprland/src/desktop/view/Window.hpp>
+#include "hypr-compat.hpp"
 #include <hyprland/src/layout/LayoutManager.hpp>
-#include <hyprland/src/layout/target/Target.hpp>
 #include <hyprland/src/managers/fullscreen/FullscreenController.hpp>
 #include <hyprland/src/desktop/rule/windowRule/WindowRuleApplicator.hpp>
 
@@ -43,7 +45,7 @@ static PHLLS panelOn(PHLMONITOR monitor) {
     if (!monitor) return {};
     for (const auto& weak : monitor->m_layerSurfaceLayers[3]) {
         auto layer = weak.lock();
-        if (layer && layer->m_mapped && (layer->m_namespace == "yoga-input-panel" || layer->m_namespace == "yoga-screen-keyboard")) return layer;
+        if (validMapped(layer) && (layer->m_namespace == "yoga-input-panel" || layer->m_namespace == "yoga-screen-keyboard")) return layer;
     }
     return {};
 }
@@ -56,7 +58,7 @@ static Vector2D confinedPosition(Vector2D position) {
     if (bookMode(upper,lower)) return position;
     for (const auto& weak : lower->m_layerSurfaceLayers[3]) {
         const auto layer = weak.lock();
-        if (!layer || !layer->m_mapped || layer->m_namespace != "yoga-input-panel") continue;
+        if (!validMapped(layer) || layer->m_namespace != "yoga-input-panel") continue;
         const auto box = upper->logicalBox();
         const auto [x,y] = confinePointer(position.x,position.y,box.x,box.y,box.w,box.h);
         return {x,y};
@@ -123,7 +125,7 @@ static void down(ITouch::SDownEvent event, Event::SCallbackInfo& info) {
             const auto global = monitor->m_position + event.pos * monitor->m_size;
             for (const auto& weak : monitor->m_layerSurfaceLayers[3]) {
                 auto layer = weak.lock();
-                if (!layer || !layer->m_mapped || (layer->m_namespace != "yoga-input-panel" && layer->m_namespace != "yoga-screen-keyboard") ||
+                if (!validMapped(layer) || (layer->m_namespace != "yoga-input-panel" && layer->m_namespace != "yoga-screen-keyboard") ||
                     !layer->m_geometry.containsPoint(global) || !layer->resource()) continue;
                 panelTouches[event.touchID] = layer;
                 resetGesture();
@@ -141,7 +143,7 @@ static void motion(ITouch::SMotionEvent event, Event::SCallbackInfo& info) {
     if (auto it = panelTouches.find(event.touchID); it != panelTouches.end()) {
         consume(info);
         auto layer = it->second.lock();
-        if (layer && layer->m_mapped && !g_pSessionLockManager->isSessionLocked()) {
+        if (validMapped(layer) && !g_pSessionLockManager->isSessionLocked()) {
             auto monitor = layer->m_monitor.lock();
             if (monitor)
                 g_pSeatManager->sendTouchMotion(event.timeMs, event.touchID,
@@ -194,7 +196,7 @@ static void cancel(ITouch::SCancelEvent event, Event::SCallbackInfo&) {
 struct TabletWindow {
     PHLWINDOWREF window;
     PHLMONITORREF monitor;
-    WORKSPACEID workspace;
+    PHLWORKSPACEREF workspace;
     Fullscreen::SFullscreenMode fullscreen;
     CBox original, applied, monitorBox;
 };
@@ -223,53 +225,53 @@ static void restoreTabletWindows(PHLWINDOW keep={}) {
     for (const auto& saved : tabletWindows) {
         const auto window = saved.window.lock();
         const auto monitor = saved.monitor.lock();
-        if (!window || !window->m_isMapped || !window->m_target || !monitor || !monitor->m_enabled ||
-            window->m_monitor != saved.monitor || window->workspaceID() != saved.workspace) continue;
+        if (!validMapped(window) || !YogaHypr::target(window) || !monitor || !monitor->m_enabled ||
+            window->m_monitor != saved.monitor || window->m_workspace != saved.workspace) continue;
         if (keep && saved.window == keep) { pending.push_back(saved); continue; }
         const auto modes = Fullscreen::controller()->getFullscreenModes(window);
         if (saved.fullscreen.internal == Fullscreen::FSMODE_FULLSCREEN) {
             // A user/client mode change takes precedence over our old snapshot.
             if (modes.internal == Fullscreen::FSMODE_MAXIMIZED && modes.client == saved.fullscreen.client)
                 setTabletFullscreen(window,saved.fullscreen.internal);
-        } else if (window->m_target->floating() && modes.internal == Fullscreen::FSMODE_NONE &&
-                   window->m_target->position() == saved.applied) {
+        } else if (YogaHypr::target(window)->floating() && modes.internal == Fullscreen::FSMODE_NONE &&
+                   YogaHypr::target(window)->position() == saved.applied) {
             // Rotation may make the old rectangle unreachable. Keep it on screen.
             const auto box = monitor->logicalBox();
-            g_layoutManager->setTargetGeom(box == saved.monitorBox ? saved.original : fittedBox(saved.original,box),window->m_target);
+            g_layoutManager->setTargetGeom(box == saved.monitorBox ? saved.original : fittedBox(saved.original,box),YogaHypr::target(window));
         }
     }
     tabletWindows = std::move(pending);
 }
 
 static void fitTabletWindow(PHLWINDOW window, PHLMONITOR monitor, PHLLS panel) {
-    if (!window || !window->m_isMapped || window->m_monitor != monitor || !window->m_target) return;
+    if (!validMapped(window) || window->m_monitor != monitor || !YogaHypr::target(window)) return;
     const auto modes = Fullscreen::controller()->getFullscreenModes(window);
     auto saved = std::ranges::find_if(tabletWindows,[&](const auto& item) { return item.window == window; });
     if (modes.internal == Fullscreen::FSMODE_FULLSCREEN) {
         if (saved == tabletWindows.end())
-            tabletWindows.push_back({window,monitor,window->workspaceID(),modes,window->m_target->position(),{},monitor->logicalBox()});
+            tabletWindows.push_back({window,monitor,window->m_workspace,modes,YogaHypr::target(window)->position(),{},monitor->logicalBox()});
         setTabletFullscreen(window,Fullscreen::FSMODE_MAXIMIZED);
         return;
     }
-    if (modes.internal != Fullscreen::FSMODE_NONE || !window->m_target->floating()) return;
+    if (modes.internal != Fullscreen::FSMODE_NONE || !YogaHypr::target(window)->floating()) return;
     auto area = monitor->m_reservedArea.apply(monitor->logicalBox());
     area.h = std::min(area.h,panel->m_geometry.y-area.y);
     const auto extents = window->getFullWindowExtents();
     area.x += extents.topLeft.x; area.y += extents.topLeft.y;
     area.w -= extents.topLeft.x+extents.bottomRight.x;
     area.h -= extents.topLeft.y+extents.bottomRight.y;
-    const auto current = window->m_target->position();
+    const auto current = YogaHypr::target(window)->position();
     const auto fit = fittedBox(current,area);
     if (fit == current) return;
     if (saved == tabletWindows.end()) {
-        tabletWindows.push_back({window,monitor,window->workspaceID(),modes,current,fit,monitor->logicalBox()});
+        tabletWindows.push_back({window,monitor,window->m_workspace,modes,current,fit,monitor->logicalBox()});
         saved = std::prev(tabletWindows.end());
     } else if (current != saved->applied) {
         // Preserve a deliberate drag/resize made while the keyboard was visible.
         saved->original = current;
     }
-    g_layoutManager->setTargetGeom(fit,window->m_target);
-    saved->applied = window->m_target->position();
+    g_layoutManager->setTargetGeom(fit,YogaHypr::target(window));
+    saved->applied = YogaHypr::target(window)->position();
 }
 
 // A light poll observes text-input activation and the actual mapped panel. No
@@ -279,6 +281,18 @@ static TabletAutoShow tabletAutoShow;
 static WP<CWLSurfaceResource> tabletInputSurface;
 static PHLMONITORREF tabletInputMonitor;
 static int undockedPolls=0;
+// Input-capable Bluetooth keyboards only; media buttons on headsets do not type.
+static bool bluetoothKeyboardAttached() {
+    for (const auto& keyboard : g_pInputManager->m_keyboards) {
+        if (keyboard->isVirtual()) continue;
+        const auto aq = keyboard->aq();
+        const auto device = aq ? aq->getLibinputHandle() : nullptr;
+        if (device && libinput_device_get_id_bustype(device) == BUS_BLUETOOTH &&
+            libinput_device_keyboard_has_key(device, KEY_A) == 1) return true;
+    }
+    return false;
+}
+
 static void pollTextInput(SP<CEventLoopTimer> self, void*) {
     const auto lower = State::monitorState()->query().name("eDP-2").run();
     const auto upper = State::monitorState()->query().name("eDP-1").run();
@@ -294,7 +308,7 @@ static void pollTextInput(SP<CEventLoopTimer> self, void*) {
     if (docked && !g_pSessionLockManager->isSessionLocked()) {
         undockedPolls=0;
         const auto input = g_pInputManager->m_relay.getFocusedTextInput();
-        const bool wanted = window && internal && input && input->isEnabled();
+        const bool wanted = window && internal && input && input->isEnabled() && !bluetoothKeyboardAttached();
         const auto surface = wanted ? input->focusedSurface() : nullptr;
         const bool activated = tapped || surface != tabletInputSurface || (wanted && monitor != tabletInputMonitor);
         tabletInputSurface = surface;
@@ -349,7 +363,7 @@ APICALL EXPORT PLUGIN_DESCRIPTION_INFO PLUGIN_INIT(HANDLE handle) {
         g_pSeatManager->sendTouchFrame();
         break;
     }
-    HyprlandAPI::registerHyprCtlCommand(handle, {"yoga-tablet-status", true, [](eHyprCtlOutputFormat, std::string) -> std::string {
+    HyprlandAPI::registerHyprCtlCommand(handle, YogaHypr::command("yoga-tablet-status", true, [](const std::string&) -> std::string {
         const auto lower = State::monitorState()->query().name("eDP-2").run();
         const auto window = Desktop::focusState()->window();
         const auto input = g_pInputManager->m_relay.getFocusedTextInput();
@@ -357,34 +371,37 @@ APICALL EXPORT PLUGIN_DESCRIPTION_INFO PLUGIN_INIT(HANDLE handle) {
         return std::format("lower_enabled={} book={} text_input={} owned={} adjusted={} focused_internal={}",
             lower && lower->m_enabled, bookMode(upper,lower), input && input->isEnabled(), tabletAutoShow.owned, tabletWindows.size(),
             window && window->m_monitor && (window->m_monitor->m_name == "eDP-1" || window->m_monitor->m_name == "eDP-2"));
-    }});
-    HyprlandAPI::registerHyprCtlCommand(handle, {"yoga-gesture-last", true, [](eHyprCtlOutputFormat, std::string) -> std::string {
+    }));
+    HyprlandAPI::registerHyprCtlCommand(handle, YogaHypr::command("yoga-gesture-last", true, [](const std::string&) -> std::string {
         const auto& l = recognizer.last;
         return std::format("fingers={} moved={} ms={} pinch_ratio={:.2f}", l.peak, l.moved, l.age, l.pinch);
-    }});
+    }));
 #ifdef YOGA_PANEL_TESTING
-    HyprlandAPI::registerHyprCtlCommand(handle, {"yoga-panel-test-touch", false, [](eHyprCtlOutputFormat, std::string request) -> std::string {
+    HyprlandAPI::registerHyprCtlCommand(handle, YogaHypr::command("yoga-panel-test-touch", false, [](const std::string& request) -> std::string {
         const auto action = request.substr(request.find(' ') + 1);
         // Bounded integration probe: one synthetic finger in the pad centre.
         constexpr int id = 4095;
+        static WP<ITouch> sensor;
         if (action == "down") {
             for (const auto& device : g_pInputManager->m_touches) {
                 if (device->m_boundOutput != "eDP-2") continue;
+                sensor = device;
                 g_pInputManager->onTouchDown({.timeMs=1000,.touchID=id,.pos={0.5,0.75},.device=device});
                 g_pSeatManager->sendTouchFrame();
                 return "ok";
             }
-        } else if (action == "move") {
-            g_pInputManager->onTouchMove({.timeMs=1050,.touchID=id,.pos={0.55,0.75}});
+        } else if (action == "move" && sensor) {
+            YogaHypr::moveTouch({.timeMs=1050,.touchID=id,.pos={0.55,0.75}},sensor.lock());
             g_pSeatManager->sendTouchFrame();
             return "ok";
-        } else if (action == "up") {
-            g_pInputManager->onTouchUp({.timeMs=1500,.touchID=id});
+        } else if (action == "up" && sensor) {
+            YogaHypr::endTouch({.timeMs=1500,.touchID=id},sensor.lock());
+            sensor.reset();
             g_pSeatManager->sendTouchFrame();
             return "ok";
         }
         return "Expected down/move/up and lower touchscreen";
-    }});
+    }));
 #endif
     return {"yoga-panel-gesture","Yoga panel touch routing and multi-finger touchscreen gestures","local","0.5.0"};
 }
