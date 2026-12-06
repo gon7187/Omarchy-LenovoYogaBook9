@@ -29,6 +29,7 @@ PATTERNS=(
     '.local/share/applications/*yoga*.desktop',
     '.local/share/yoga-panel/**/*',
     '.local/share/yoga-lock-keyboard/*',
+    '.local/share/sounds/island/notification.wav',
 )
 
 def digest(path): return hashlib.sha256(path.read_bytes()).hexdigest()

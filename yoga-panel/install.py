@@ -127,6 +127,7 @@ def main():
         # Not via run(): the oneshot may wait 30 s for its control and fail, which must not abort the install.
         subprocess.run(['systemctl','--user','restart','--no-block','yoga-amp-arm.service'],check=False)
     if shutil.which('omarchy'):
+        run('bash', str(TARGET/'install-island-sound.sh'), *(['--no-start'] if args.no_start else []))
         run('omarchy','hook','install','post-update',str(SOURCE.parent/'config/omarchy/hooks/90-yoga-check'))
         subprocess.run(['omarchy-shell','shell','rescanPlugins'],check=False)
         subprocess.run(['omarchy','plugin','enable','gon7187.sysstats'],check=False)

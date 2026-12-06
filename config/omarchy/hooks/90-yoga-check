@@ -4,6 +4,9 @@ set -u
 state="$HOME/.local/state/yoga-book"
 mkdir -p "$state"
 failed=0
+if [[ -x $HOME/.local/share/yoga-panel/install-island-sound.sh ]]; then
+  "$HOME/.local/share/yoga-panel/install-island-sound.sh" >> "$state/post-update.log" 2>&1 || failed=1
+fi
 if [[ -f $HOME/.local/share/yoga-lock-keyboard/TouchKeys.qml ]]; then
   "$HOME/.local/bin/yoga-lock-keyboard" apply >> "$state/post-update.log" 2>&1 || failed=1
 fi

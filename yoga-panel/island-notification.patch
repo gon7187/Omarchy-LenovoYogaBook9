@@ -1,0 +1,22 @@
+diff --git a/Service.qml b/Service.qml
+index ff5a8e6..b50d2bd 100644
+--- a/Service.qml
++++ b/Service.qml
+@@ -100,6 +100,17 @@ Item {
+     id: notificationFeed
+ 
+     serverEnabled: notificationTakeover.claimsNotifications
++    onArrived: entry => {
++      const n = entry.ref;
++      if (n && !n.lastGeneration && !root.doNotDisturb && !n.hints["suppress-sound"])
++        notificationChime.running = true;
++    }
++  }
++
++  Process {
++    id: notificationChime
++    command: ["pw-play", "--media-role", "Notification", "--volume", "0.9",
++              Quickshell.env("HOME") + "/.local/share/sounds/island/notification.wav"]
+   }
+ 
+   NotificationTakeover {
